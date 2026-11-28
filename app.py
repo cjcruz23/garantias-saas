@@ -655,3 +655,15 @@ with menu[2]:
                     st.success("✅ Contraseña actualizada correctamente.")
                 except Exception as e:
                     st.error(f"Error al actualizar contraseña: {e}")
+
+    st.divider()
+    st.subheader("🔌 Integración API (Conexión con Software de Ventas / POS)")
+    st.caption("Usa esta llave privada para emitir certificados automáticamente desde tu sistema de facturación o ventas.")
+    st.text_input("Endpoint URL (POST)", value=f"{st.secrets['SUPABASE_URL']}/functions/v1/emitir-garantia", disabled=True)
+    st.code(comercio_actual.get("api_key", "Sin API Key asignada"), language="text")
+    if st.button("🔄 Regenerar API Key"):
+        import secrets
+        nueva_api_key = f"cg_live_{secrets.token_hex(20)}"
+        supabase_admin.table("comercios").update({"api_key": nueva_api_key}).eq("id", comercio_id).execute()
+        st.success("✅ Nueva API Key generada. Actualízala en tu software de ventas.")
+        st.rerun()

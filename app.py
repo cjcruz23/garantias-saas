@@ -125,15 +125,15 @@ query_params = st.query_params
 codigo_publico = query_params.get("ticket", None)
 
 if codigo_publico:
-    res = supabase.table("tickets_garantia").select("*, comercios(*), clientes(nombre_completo, documento)").eq("codigo_ticket", codigo_publico).execute()
+    res = supabase_admin.table("tickets_garantia").select("*, comercios(*), clientes(nombre_completo, documento)").eq("codigo_ticket", codigo_publico).execute()
     
     if not res.data:
         st.error("❌ Certificado de garantía no encontrado o código inválido.")
         st.stop()
         
     ticket = res.data[0]
-    comercio = ticket["comercios"]
-    cliente = ticket["clientes"]
+    comercio = ticket.get("comercios") or {}
+    cliente = ticket.get("clientes") or {}
     
     hoy = date.today()
     fecha_venc = date.fromisoformat(ticket["fecha_vencimiento"])
@@ -168,7 +168,7 @@ if codigo_publico:
     col1, col2 = st.columns(2)
     with col1:
         st.markdown("**Titular:**")
-        st.write(cliente["nombre_completo"])
+        st.write(cliente.get("nombre_completo", "Cliente registrado"))
         if cliente.get("documento"):
             st.caption(f"Doc: {cliente['documento']}")
             

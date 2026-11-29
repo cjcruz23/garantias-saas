@@ -578,7 +578,7 @@ with menu[0]:
                     st.rerun()
 
 # ------------------------------------------------------------------------------
-# PESTAÑA 2: HISTORIAL Y GESTIÓN DE ESTADOS (OPTIMIZADO SIN LAGUEO)
+# PESTAÑA 2: HISTORIAL Y GESTIÓN DE ESTADOS (OPTIMIZADO + EDICIÓN DE EVIDENCIA)
 # ------------------------------------------------------------------------------
 with menu[1]:
     st.subheader("Control de Garantías Emitidas")
@@ -658,6 +658,38 @@ with menu[1]:
                         key=f"dl_hist_{t['id']}",
                         use_container_width=True
                     )
+
+                with st.expander("📸 Evidencia Fotográfica y Observaciones"):
+                    if t.get("foto_evidencia_url"):
+                        st.image(t["foto_evidencia_url"], caption="Evidencia actual del ticket", width=260)
+                    else:
+                        st.caption("Este ticket aún no tiene foto de evidencia adjunta.")
+
+                    with st.form(f"form_evidencia_{t['id']}"):
+                        nueva_obs = st.text_area(
+                            "Observaciones / Estado físico al entregar",
+                            value=t.get("observaciones_entrega") or "",
+                            key=f"obs_edit_{t['id']}"
+                        )
+                        nueva_foto = st.file_uploader(
+                            "Subir o reemplazar foto de evidencia (JPG o PNG)",
+                            type=["jpg", "jpeg", "png"],
+                            key=f"foto_edit_{t['id']}"
+                        )
+                        if st.form_submit_button("💾 Guardar Evidencia / Observaciones", type="primary"):
+                            if nueva_foto is not None and nueva_foto.size > 5 * 1024 * 1024:
+                                st.error("⚠️ La imagen supera el tamaño máximo permitido (5 MB).")
+                            else:
+                                with st.spinner("Guardando evidencia en el ticket..."):
+                                    datos_ticket_up = {
+                                        "observaciones_entrega": nueva_obs.strip()
+                                    }
+                                    if nueva_foto is not None:
+                                        datos_ticket_up["foto_evidencia_url"] = subir_imagen_storage(nueva_foto, str(comercio_id))
+
+                                    supabase.table("tickets_garantia").update(datos_ticket_up).eq("id", t["id"]).execute()
+                                    st.success("✅ Evidencia y observaciones guardadas correctamente.")
+                                    st.rerun()
 
 # ------------------------------------------------------------------------------
 # PESTAÑA 3: CONFIGURACIÓN DEL COMERCIO Y CAMBIO DE CONTRASEÑA

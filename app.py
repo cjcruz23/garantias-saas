@@ -6,6 +6,7 @@ import uuid
 import urllib.parse
 import qrcode
 import base64
+import secrets
 from io import BytesIO
 from PIL import Image, ImageDraw
 
@@ -24,7 +25,8 @@ def init_supabase_admin() -> Client:
 supabase = init_supabase()
 supabase_admin = init_supabase_admin()
 
-def generar_qr_bytes(enlace: str):
+@st.cache_data(max_entries=200)
+def generar_qr_bytes(enlace: str) -> bytes:
     qr = qrcode.QRCode(version=1, box_size=8, border=2)
     qr.add_data(enlace)
     qr.make(fit=True)
@@ -33,6 +35,7 @@ def generar_qr_bytes(enlace: str):
     img.save(buf, format="PNG")
     return buf.getvalue()
 
+@st.cache_data(max_entries=200)
 def generar_sticker_qr_bytes(enlace: str, nombre_comercio: str, codigo: str, producto: str, vencimiento: str) -> bytes:
     # Generar QR de alta nitidez
     qr = qrcode.QRCode(version=1, box_size=10, border=2)
@@ -117,6 +120,20 @@ def subir_imagen_storage(archivo, carpeta: str) -> str:
         file_path, archivo.getvalue(), {"content-type": archivo.type}
     )
     return supabase_admin.storage.from_("evidencias-garantias").get_public_url(file_path)
+
+@st.cache_data(ttl=120)
+def obtener_comercio_usuario(uid: str):
+    res = supabase.table("comercios").select("*").eq("user_id", uid).execute()
+    return res.data[0] if res.data else None
+
+def cerrar_sesion_segura():
+    try:
+        supabase.auth.sign_out()
+    except Exception:
+        pass
+    st.query_params.clear()
+    st.session_state.user = None
+    st.rerun()
 
 # ==============================================================================
 # 1. VISTA PÚBLICA DEL CERTIFICADO (SIN INICIAR SESIÓN)
@@ -234,10 +251,21 @@ if codigo_publico:
 
 
 # ==============================================================================
-# 2. PANTALLA ÚNICA DE INICIO DE SESIÓN
+# 2. PANTALLA ÚNICA DE INICIO DE SESIÓN (CON PERSISTENCIA ANTE F5)
 # ==============================================================================
 if "user" not in st.session_state:
     st.session_state.user = None
+
+if st.session_state.user is None and "rt" in st.query_params:
+    rt_val = str(st.query_params["rt"]).strip()
+    if rt_val:
+        try:
+            refreshed = supabase.auth.refresh_session(rt_val)
+            if refreshed and refreshed.user and refreshed.session:
+                st.session_state.user = refreshed.user
+                st.query_params["rt"] = refreshed.session.refresh_token
+        except Exception:
+            st.query_params.clear()
 
 if not st.session_state.user:
     st.title("🛡️ CertiGarantía SaaS")
@@ -250,13 +278,15 @@ if not st.session_state.user:
             try:
                 auth_res = supabase.auth.sign_in_with_password({"email": email.strip(), "password": password})
                 st.session_state.user = auth_res.user
+                if auth_res.session and auth_res.session.refresh_token:
+                    st.query_params["rt"] = auth_res.session.refresh_token
                 st.rerun()
             except Exception as e:
                 st.error(f"❌ Error al ingresar: {e}")
     st.stop()
 
 
-# ===# ==============================================================================
+# ==============================================================================
 # 3. PANEL EXCLUSIVO DEL SUPER ADMINISTRADOR (CREAR Y GESTIONAR COMERCIOS)
 # ==============================================================================
 if st.session_state.user.email.lower() == st.secrets["SUPER_ADMIN_EMAIL"].lower():
@@ -266,9 +296,7 @@ if st.session_state.user.email.lower() == st.secrets["SUPER_ADMIN_EMAIL"].lower(
         st.caption("Gestión centralizada de comercios y suscripciones")
     with col_sa2:
         if st.button("Cerrar Sesión"):
-            supabase.auth.sign_out()
-            st.session_state.user = None
-            st.rerun()
+            cerrar_sesion_segura()
 
     tab_crear, tab_lista = st.tabs(["➕ Crear Nuevo Comercio", "🏢 Comercios Registrados"])
     
@@ -342,6 +370,7 @@ if st.session_state.user.email.lower() == st.secrets["SUPER_ADMIN_EMAIL"].lower(
                         btn_label = "Suspender" if com.get("activo", True) else "Activar"
                         if st.button(btn_label, key=f"toggle_{com['id']}"):
                             supabase_admin.table("comercios").update({"activo": nuevo_est}).eq("id", com["id"]).execute()
+                            obtener_comercio_usuario.clear()
                             st.rerun()
 
                     # Desplegable para editar cualquier dato, logo o clave del comercio
@@ -375,6 +404,7 @@ if st.session_state.user.email.lower() == st.secrets["SUPER_ADMIN_EMAIL"].lower(
                                                 datos_act["logo_url"] = subir_imagen_storage(ed_logo, "logos-comercios")
                                             
                                             supabase_admin.table("comercios").update(datos_act).eq("id", com["id"]).execute()
+                                            obtener_comercio_usuario.clear()
                                             
                                             if ed_pass:
                                                 supabase_admin.auth.admin.update_user_by_id(com["user_id"], {"password": ed_pass})
@@ -390,24 +420,18 @@ if st.session_state.user.email.lower() == st.secrets["SUPER_ADMIN_EMAIL"].lower(
 # 4. PANEL PRIVADO DEL COMERCIO (SOLO OPERACIÓN Y CAMBIO DE CONTRASEÑA)
 # ==============================================================================
 user_id = st.session_state.user.id
-perfil_res = supabase.table("comercios").select("*").eq("user_id", user_id).execute()
+comercio_actual = obtener_comercio_usuario(user_id)
 
-if not perfil_res.data:
+if not comercio_actual:
     st.error("⚠️ Este usuario no tiene un comercio asignado. Contacte al administrador de la plataforma.")
     if st.button("Cerrar Sesión"):
-        supabase.auth.sign_out()
-        st.session_state.user = None
-        st.rerun()
+        cerrar_sesion_segura()
     st.stop()
-
-comercio_actual = perfil_res.data[0]
 
 if not comercio_actual.get("activo", True):
     st.error("⛔ La suscripción de este comercio se encuentra suspendida temporalmente. Comuníquese con soporte administrativo.")
     if st.button("Cerrar Sesión"):
-        supabase.auth.sign_out()
-        st.session_state.user = None
-        st.rerun()
+        cerrar_sesion_segura()
     st.stop()
 
 comercio_id = comercio_actual["id"]
@@ -421,9 +445,7 @@ with col_head1:
     st.title(f"{comercio_actual['nombre_comercial']}")
 with col_head2:
     if st.button("Cerrar Sesión"):
-        supabase.auth.sign_out()
-        st.session_state.user = None
-        st.rerun()
+        cerrar_sesion_segura()
 
 menu = st.tabs(["➕ Emitir Garantía", "📋 Mis Tickets Emitidos", "⚙️ Configuración y Contraseña"])
 
@@ -556,18 +578,36 @@ with menu[0]:
                     st.rerun()
 
 # ------------------------------------------------------------------------------
-# PESTAÑA 2: HISTORIAL Y GESTIÓN DE ESTADOS
+# PESTAÑA 2: HISTORIAL Y GESTIÓN DE ESTADOS (OPTIMIZADO SIN LAGUEO)
 # ------------------------------------------------------------------------------
 with menu[1]:
     st.subheader("Control de Garantías Emitidas")
-    tickets_res = supabase.table("tickets_garantia").select("*, clientes(nombre_completo, telefono_whatsapp, documento)").eq("comercio_id", comercio_id).order("created_at", desc=True).execute()
+    filtro = st.text_input("🔍 Buscar por cliente, producto, serial o código de ticket")
+    
+    # Si hay filtro busca en hasta 200 registros; sin filtro carga los últimos 30 al instante
+    limite_consulta = 200 if filtro else 30
+    tickets_res = (
+        supabase.table("tickets_garantia")
+        .select("*, clientes(nombre_completo, telefono_whatsapp, documento)")
+        .eq("comercio_id", comercio_id)
+        .order("created_at", desc=True)
+        .limit(limite_consulta)
+        .execute()
+    )
     
     if not tickets_res.data:
         st.info("Aún no has emitido ningún ticket de garantía.")
     else:
-        filtro = st.text_input("🔍 Buscar por cliente, producto, serial o código de ticket")
+        if not filtro and len(tickets_res.data) == 30:
+            st.caption("Mostrando los 30 certificados más recientes. Usa el buscador superior para localizar emisiones anteriores.")
+
+        if "sticker_activo_id" not in st.session_state:
+            st.session_state.sticker_activo_id = None
+
         for t in tickets_res.data:
-            texto_busqueda = f"{t['codigo_ticket']} {t['producto_servicio']} {t.get('serial_imei','')} {t['clientes']['nombre_completo']}".lower()
+            cliente_t = t.get("clientes") or {}
+            nombre_cli_t = cliente_t.get("nombre_completo", "Cliente")
+            texto_busqueda = f"{t['codigo_ticket']} {t['producto_servicio']} {t.get('serial_imei','')} {nombre_cli_t}".lower()
             if filtro and filtro.lower() not in texto_busqueda:
                 continue
                 
@@ -575,7 +615,7 @@ with menu[1]:
                 c1, c2, c3 = st.columns([2, 2, 1.5])
                 with c1:
                     st.markdown(f"**{t['codigo_ticket']}** | {t['producto_servicio']}")
-                    st.caption(f"Cliente: {t['clientes']['nombre_completo']} | Modalidad: {t['modalidad_pago']}")
+                    st.caption(f"Cliente: {nombre_cli_t} | Modalidad: {t['modalidad_pago']}")
                     st.caption(f"Compra: {t['fecha_compra']}" + (f" | Serial: {t['serial_imei']}" if t.get("serial_imei") else ""))
                 with c2:
                     st.write(f"Vence: **{t['fecha_vencimiento']}**")
@@ -593,6 +633,13 @@ with menu[1]:
                 with c3:
                     url_t = f"{st.secrets['APP_URL']}/?ticket={t['codigo_ticket']}"
                     st.link_button("🔗 Abrir Ticket", url_t, use_container_width=True)
+                    if st.button("🏷️ Sticker QR", key=f"prep_qr_{t['id']}", use_container_width=True):
+                        st.session_state.sticker_activo_id = (
+                            None if st.session_state.sticker_activo_id == t["id"] else t["id"]
+                        )
+
+                # Genera los bytes del sticker QR únicamente para el ticket seleccionado
+                if st.session_state.sticker_activo_id == t["id"]:
                     sticker_hist = generar_sticker_qr_bytes(
                         url_t,
                         comercio_actual["nombre_comercial"],
@@ -600,10 +647,11 @@ with menu[1]:
                         t["producto_servicio"],
                         date.fromisoformat(t["fecha_vencimiento"]).strftime("%d/%m/%Y")
                     )
-                    if st.button("🖨️ Imprimir QR", key=f"print_hist_{t['id']}", use_container_width=True):
+                    col_st1, col_st2 = st.columns(2)
+                    if col_st1.button("🖨️ Imprimir QR", key=f"print_hist_{t['id']}", use_container_width=True):
                         lanzar_impresion_sticker(sticker_hist)
-                    st.download_button(
-                        "🏷️ Descargar PNG",
+                    col_st2.download_button(
+                        "⬇️ Descargar PNG",
                         data=sticker_hist,
                         file_name=f"Sticker_{t['codigo_ticket']}.png",
                         mime="image/png",
@@ -636,6 +684,7 @@ with menu[2]:
                 datos_update["logo_url"] = subir_imagen_storage(e_logo, "logos-comercios")
                 
             supabase.table("comercios").update(datos_update).eq("id", comercio_id).execute()
+            obtener_comercio_usuario.clear()
             st.success("✅ Datos y marca actualizados.")
             st.rerun()
 
@@ -662,8 +711,8 @@ with menu[2]:
     st.text_input("Endpoint URL (POST)", value=f"{st.secrets['SUPABASE_URL']}/functions/v1/emitir-garantia", disabled=True)
     st.code(comercio_actual.get("api_key", "Sin API Key asignada"), language="text")
     if st.button("🔄 Regenerar API Key"):
-        import secrets
         nueva_api_key = f"cg_live_{secrets.token_hex(20)}"
         supabase_admin.table("comercios").update({"api_key": nueva_api_key}).eq("id", comercio_id).execute()
+        obtener_comercio_usuario.clear()
         st.success("✅ Nueva API Key generada. Actualízala en tu software de ventas.")
         st.rerun()
